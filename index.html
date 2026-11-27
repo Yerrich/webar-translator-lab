@@ -1,0 +1,79 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AR-переводчик</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf3f1;color:#193832;font:16px system-ui}main{width:min(900px,94%);margin:4vh auto}h1{font:700 clamp(32px,6vw,52px) Georgia;margin:0 0 20px}.tools{display:flex;gap:8px;flex-wrap:wrap}button,select,label{font:inherit;background:white;border:1px solid #abc0b8;border-radius:8px;padding:9px 13px;color:inherit;cursor:pointer}button.primary{background:#125746;color:white}button:disabled{opacity:.55}input{max-width:200px}section{margin:16px 0;background:#203b34;border-radius:12px;overflow:hidden;display:grid;place-items:center;min-height:210px}canvas,video{display:block;width:100%;height:auto}[hidden]{display:none!important}output{display:block;padding:9px 0}aside{white-space:pre-line;line-height:1.6}
+</style>
+<main><h1>AR-переводчик</h1><div class="tools"><select id="pair" aria-label="Направление перевода"><option value="ru">Русский → English</option><option value="en">English → Français</option></select>
+<button id="camera">Камера</button><label>Фото <input type="file" id="file" accept="image/*"></label><button id="example">Пример</button></div>
+<section><video id="video" autoplay muted playsinline hidden></video><canvas id="frame" width="900" height="320"></canvas></section>
+<div class="tools"><button class="primary" id="scan" disabled>Распознать и перевести</button><button id="speak" disabled>Озвучить</button></div>
+<output id="status" role="status">Включите камеру, загрузите фото или откройте пример.</output><aside id="result"></aside></main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script><script>
+const el=id=>document.getElementById(id);
+const canvas=el('frame'),ctx=canvas.getContext('2d'),video=el('video'),statusBox=el('status');
+let stream,source,translation='',revision=0;
+const phrases={ru:{'добро пожаловать':'Welcome','вход в музей':'Museum entrance'},en:{'welcome':'Bienvenue','museum entrance':'Entrée du musée'}};
+function reset(){
+  revision++; if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=null;video.srcObject=null;video.hidden=true;canvas.hidden=false;
+  source=null;translation='';el('result').textContent='';el('speak').disabled=true;el('scan').disabled=true;
+  window.speechSynthesis?.cancel();canvas.width=900;canvas.height=320;
+}
+function capture(image,w,h){
+  const scale=Math.min(1,1600/Math.max(w,h));canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
+  ctx.drawImage(image,0,0,canvas.width,canvas.height);save();
+}
+function save(){source=ctx.getImageData(0,0,canvas.width,canvas.height);el('scan').disabled=false;statusBox.textContent='Кадр готов к распознаванию.';}
+el('example').onclick=()=>{
+  reset();ctx.fillStyle='#f9f5e9';ctx.fillRect(0,0,900,320);ctx.fillStyle='#182d2b';ctx.font='56px sans-serif';
+  const lines=el('pair').value==='ru'?['Добро пожаловать','Вход в музей']:['Welcome','Museum entrance'];
+  lines.forEach((t,i)=>ctx.fillText(t,54,122+i*100));save();
+};
+el('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;reset();const id=revision;
+  try{const image=await createImageBitmap(f);if(id===revision)capture(image,image.width,image.height);image.close();}
+  catch{statusBox.textContent='Не удалось открыть фото.';}e.target.value='';
+};
+el('camera').onclick=async()=>{
+  reset();const id=revision;
+  try{const media=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+  if(id!==revision){media.getTracks().forEach(t=>t.stop());return;}
+  stream=media;video.srcObject=media;await video.play();video.hidden=false;canvas.hidden=true;el('scan').disabled=false;statusBox.textContent='Наведите камеру на текст и нажмите «Распознать и перевести».';}
+  catch{statusBox.textContent='Камера недоступна. Проверьте разрешение и откройте страницу по HTTPS или на localhost.';}
+};
+// Внешняя служба получает только распознанную строку. Учебные фразы есть в словаре.
+async function translate(text,lang){
+  const known=phrases[lang][text.toLowerCase().replace(/[.!?]+$/,'')];if(known)return known;
+  const params=new URLSearchParams({q:text,langpair:lang==='ru'?'ru|en':'en|fr'});
+  const response=await fetch('https://api.mymemory.translated.net/get?'+params,{signal:AbortSignal.timeout(15000)});
+  const data=await response.json();if(!response.ok||Number(data.responseStatus)!==200)throw Error('Служба перевода недоступна');
+  const decoder=document.createElement('textarea');decoder.innerHTML=data.responseData.translatedText;return decoder.value;
+}
+el('scan').onclick=async()=>{
+  if(stream){capture(video,video.videoWidth,video.videoHeight);stream.getTracks().forEach(t=>t.stop());stream=null;video.hidden=true;canvas.hidden=false;}
+  ctx.putImageData(source,0,0);translation='';el('result').textContent='';el('speak').disabled=true;
+  const controls=['file','camera','pair','scan','example'];controls.forEach(id=>el(id).disabled=true);
+  const lang=el('pair').value;let worker;
+  try{
+    statusBox.textContent='Загрузка OCR…';worker=await Tesseract.createWorker(lang==='ru'?'rus':'eng',1,{logger:m=>{if(m.status==='recognizing text')statusBox.textContent='Распознавание '+Math.round(m.progress*100)+' %';}});
+    // OCR возвращает прямоугольники в координатах того же Canvas.
+    const {data}=await worker.recognize(canvas);const lines=data.lines.filter(l=>l.text.trim());
+    if(!lines.length)throw Error('Текст не найден. Попробуйте более крупный кадр.');
+    statusBox.textContent='Перевод строк…';const texts=[];
+    for(const line of lines)texts.push(await translate(line.text.trim(),lang));
+    lines.forEach(({bbox:b},i)=>{
+      const w=Math.max(1,b.x1-b.x0),h=Math.max(1,b.y1-b.y0);
+      ctx.fillStyle='#e3f3e9';ctx.fillRect(b.x0-2,b.y0-2,w+4,h+4);ctx.fillStyle='#124c39';
+      ctx.textBaseline='middle';ctx.font=Math.max(8,h*.94)+'px sans-serif';ctx.fillText(texts[i],b.x0,(b.y0+b.y1)/2,w);
+    });
+    translation=texts.join('\n');el('result').textContent=lines.map((l,i)=>l.text.trim()+' → '+texts[i]).join('\n');
+    el('speak').disabled=!window.speechSynthesis;statusBox.textContent='Перевод готов.';
+  }catch(err){statusBox.textContent='Ошибка. '+err.message;}
+  finally{if(worker)await worker.terminate();controls.forEach(id=>el(id).disabled=false);}
+};
+el('pair').onchange=()=>{reset();statusBox.textContent='Выберите источник для нового языка.';};
+el('speak').onclick=()=>{
+  const u=new SpeechSynthesisUtterance(translation);u.lang=el('pair').value==='ru'?'en-US':'fr-FR';
+  u.onend=()=>statusBox.textContent='Озвучивание завершено.';u.onerror=()=>statusBox.textContent='Голос недоступен в системе.';
+  speechSynthesis.cancel();speechSynthesis.speak(u);statusBox.textContent='Озвучивание…';
+};
+</script></html>
