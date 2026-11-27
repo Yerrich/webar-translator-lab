@@ -31,6 +31,8 @@ a-scene { position: fixed !important; inset: 0; z-index: 1; pointer-events: none
   transform: translate(-50%, -50%) !important;
 }
 #arjs-video { z-index: 0 !important; }
+a-scene canvas.a-canvas { pointer-events: auto; touch-action: none; cursor: grab; }
+a-scene canvas.a-canvas:active { cursor: grabbing; }
 </style>
 <nav><button id="y">Юрта</button> <button id="d">Домбра</button> <a href="hiro.png" target="_blank">Маркер Hiro</a><p><label>Камера <select id="cameraSelect"><option value="">По умолчанию</option></select></label></p><p id="msg">Наведите камеру на маркер</p></nav>
 <a-scene embedded vr-mode-ui="enabled:false" renderer="antialias:false; alpha:true; maxCanvasWidth:960; maxCanvasHeight:720" arjs="sourceType:webcam; debugUIEnabled:false; cameraParametersUrl:camera.dat; maxDetectionRate:15">
@@ -64,11 +66,32 @@ part(dombra,face,0xffffff,0,0,0,texture('face.png'));
 part(dombra,new T.BoxGeometry(.043,.79,.032),0x94623b,0,1.27,-.006);
 part(dombra,new T.BoxGeometry(.07,.14,.04),0x84512e,0,1.72,0);
 for(const x of [-.009,.009]) part(dombra,new T.CylinderGeometry(.002,.002,1.5,8),0xf6dea5,x,.97,.023);
-dombra.scale.setScalar(.77);dombra.visible=false;
-const stand=document.querySelector('#models');stand.object3D.add(yurt,dombra);
-stand.setAttribute('animation','property:rotation; to:0 360 0; dur:20000; loop:true; easing:linear');
-function choose(first){yurt.visible=first;dombra.visible=!first;}
-y.onclick=()=>choose(true);d.onclick=()=>choose(false);
+dombra.scale.setScalar(.77);
+const stand = document.querySelector('#models');
+const rotation = stand.object3D.rotation;
+rotation.order = 'YXZ';
+
+// Центр модели служит осью вращения. Радиус ограничивающей сферы
+// задаёт высоту, на которой модель не пересекает маркер при наклоне.
+function centerModel(model) {
+  const bounds = new T.Box3().setFromObject(model);
+  const sphere = bounds.getBoundingSphere(new T.Sphere());
+  model.position.sub(sphere.center);
+  stand.object3D.add(model);
+  return sphere.radius + .08;
+}
+const yurtHeight = centerModel(yurt);
+const dombraHeight = centerModel(dombra);
+function choose(first) {
+  yurt.visible = first;
+  dombra.visible = !first;
+  stand.object3D.position.y = first ? yurtHeight : dombraHeight;
+}
+choose(true);
+stand.setAttribute('animation', 'property:rotation; to:0 360 0; dur:20000; loop:true; easing:linear');
+document.querySelector('#y').onclick = () => choose(true);
+document.querySelector('#d').onclick = () => choose(false);
+
 const cameraSelect=document.querySelector('#cameraSelect');
 async function listCameras(){
   try {
@@ -110,7 +133,24 @@ window.addEventListener('arjs-video-loaded', () => {
   fitCameraFrame();
 });
 scene.addEventListener('renderstart', () => {
-  scene.canvas.addEventListener('webglcontextlost', () => {
+  const canvas = scene.canvas;
+  let drag;
+  canvas.addEventListener('pointerdown', event => {
+    if (drag || event.button !== 0 || !marker.object3D.visible) return;
+    const {x: pitch, y: yaw} = rotation;
+    stand.removeAttribute('animation');
+    drag = {id: event.pointerId, x: event.clientX, y: event.clientY, pitch, yaw};
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (event.pointerId !== drag?.id) return;
+    rotation.x = drag.pitch + (event.clientY - drag.y) * .012;
+    rotation.y = drag.yaw + (event.clientX - drag.x) * .012;
+  });
+  canvas.addEventListener('lostpointercapture', event => {
+    if (event.pointerId === drag?.id) drag = null;
+  });
+  canvas.addEventListener('webglcontextlost', () => {
     msg.textContent = 'Графика остановилась. Обновите страницу.';
   });
 });
@@ -118,6 +158,6 @@ new ResizeObserver(fitCameraFrame).observe(document.querySelector('nav'));
 navigator.mediaDevices?.addEventListener('devicechange',listCameras);
 listCameras();
 const marker=document.querySelector('a-marker');
-marker.addEventListener('markerFound',()=>msg.textContent='Маркер распознан');
+marker.addEventListener('markerFound',()=>msg.textContent='Проведите по изображению, чтобы вращать модель');
 marker.addEventListener('markerLost',()=>msg.textContent='Наведите камеру на маркер');
 </script></html>
