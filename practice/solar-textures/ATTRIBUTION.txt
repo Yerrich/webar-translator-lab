@@ -1,0 +1,4 @@
+Planet maps by Solar System Scope (INOVE), CC BY 4.0.
+Source: https://www.solarsystemscope.com/textures/
+License: https://creativecommons.org/licenses/by/4.0/
+The JPEG maps were resized to 512 × 256 pixels.
